@@ -49,6 +49,30 @@ Lastly, use PIP to install hvf-extraction-script, to download the package and al
 
 Occasionally, installation of hvf-extraction-script has trouble locating some dependencies (specifically tesseract) and fails installation; this may be due to some internal links not refreshing. Try restarting your terminal program and trying again.
 
+## Desktop App (GUI)
+
+The repository includes a point-and-click desktop app (`hvf_gui.py`) with the same features as `hvf_bulk_processing.py`, so you don't need the command line:
+
+- **Batch processing:** pick a mode (report images → spreadsheet, images → JSON, DICOM → JSON, JSON → spreadsheet, or spreadsheet → JSON), choose an input folder and an output location, and click **Run**. A progress bar and log show each file as it is processed. A file that fails is logged and skipped, and the rest of the batch continues. Spreadsheets can be saved as `.csv`, which opens directly in Excel, or as `.tsv`, which can be imported back later.
+- **Preview single report:** extract one report (image, DICOM or JSON) to check the metadata and all five plots before you run a large batch, then save it as JSON if you want to keep it.
+- **OCR engine:** choose local Tesseract (offline) or AWS Rekognition (cloud; needs AWS credentials, and uploads the images).
+
+### Windows quick start
+
+1. Install [Miniconda](https://docs.anaconda.com/miniconda/) (accept the defaults).
+2. Download this repository (green **Code** button → **Download ZIP**) and unzip it.
+3. Double-click `windows\setup_windows.bat` once. It creates a conda environment called `hvf_env` with Python, Tesseract OCR and all dependencies. This takes a few minutes.
+4. Double-click `windows\Launch_HVF_Extraction.bat` to start the app. You can right-click it and choose **Send to → Desktop (create shortcut)** to add a desktop shortcut.
+
+### Other platforms
+
+```shell
+(hvf_env) $ python hvf_gui.py          # from the repository folder
+(hvf_env) $ hvf-gui                    # after pip installing the package
+```
+
+Tkinter is included with the standard Python installers for Windows and macOS. On Linux, you may need to install `python3-tk`.
+
 ## Usage
 
 ### Overview
