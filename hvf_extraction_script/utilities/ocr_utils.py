@@ -7,7 +7,6 @@ from collections import defaultdict
 from operator import attrgetter
 from typing import ClassVar
 
-import boto3
 from PIL import Image
 
 from hvf_extraction_script.utilities.image_utils import Image_Utils
@@ -89,6 +88,15 @@ class Ocr_Utils:
     @staticmethod
     def do_rekognition(img_arr, column, debug_dir):
         img = Image.fromarray(img_arr)
+        # Imported here so boto3 is only needed when AWS Rekognition is actually used
+        try:
+            import boto3
+        except ImportError as e:
+            raise ImportError(
+                "AWS Rekognition OCR needs the boto3 package (pip install boto3). "
+                "Use Tesseract OCR instead if you don't have AWS set up."
+            ) from e
+
         client = boto3.client("rekognition")
         buf = io.BytesIO()
         img.save(buf, format="JPEG")

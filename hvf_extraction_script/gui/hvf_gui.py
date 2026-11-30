@@ -129,7 +129,6 @@ def check_dependencies():
         ("regex", "regex"),
         ("fuzzywuzzy", "fuzzywuzzy"),
         ("fuzzysearch", "fuzzysearch"),
-        ("boto3", "boto3"),
     ]:
         try:
             __import__(mod)

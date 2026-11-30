@@ -32,13 +32,13 @@ setuptools.setup(
         "typed-argument-parser",
         "python-levenshtein",
         "numpy",
-        "boto3",
     ],
     entry_points={
         "gui_scripts": ["hvf-gui = hvf_extraction_script.gui.hvf_gui:main"],
     },
     extras_require={
         "tesserOCR": ["tesserOCR"],
+        "rekognition": ["boto3"],
     },
     classifiers=[
         "Programming Language :: Python :: 3",
