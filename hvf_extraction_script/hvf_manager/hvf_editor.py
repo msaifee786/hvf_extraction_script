@@ -39,10 +39,10 @@ class Hvf_Editor:
             is_right = hvf_obj.metadata.get(Hvf_Object.KEYLABEL_LATERALITY) == Hvf_Object.HVF_OD
 
             hvf_obj.raw_value_array = Hvf_Editor.mask_302_to_242(hvf_obj.raw_value_array, is_right)
-            hvf_obj.abs_dev_value_array = Hvf_Editor.mask_302_to_242(self.abs_dev_value_array, is_right)
-            hvf_obj.pat_dev_value_array = Hvf_Editor.mask_302_to_242(self.pat_dev_value_array, is_right)
-            hvf_obj.abs_dev_percentile_array = Hvf_Editor.mask_302_to_242(self.abs_dev_percentile_array, is_right)
-            hvf_obj.pat_dev_percentile_array = Hvf_Editor.mask_302_to_242(self.pat_dev_percentile_array, is_right)
+            hvf_obj.abs_dev_value_array = Hvf_Editor.mask_302_to_242(hvf_obj.abs_dev_value_array, is_right)
+            hvf_obj.pat_dev_value_array = Hvf_Editor.mask_302_to_242(hvf_obj.pat_dev_value_array, is_right)
+            hvf_obj.abs_dev_percentile_array = Hvf_Editor.mask_302_to_242(hvf_obj.abs_dev_percentile_array, is_right)
+            hvf_obj.pat_dev_percentile_array = Hvf_Editor.mask_302_to_242(hvf_obj.pat_dev_percentile_array, is_right)
 
         return
 

@@ -169,7 +169,8 @@ class File_Utils:
     # Gets a file handle (for easy file writing)
     @staticmethod
     def get_writing_fh(file_path):
-        fh = open(file_path, "w+")
+        fh = open(file_path, "w+", encoding="utf-8")
+        return fh
 
     ###############################################################################
     # Writes a line to the file handler

@@ -121,12 +121,12 @@ class Hvf_Patient_Container:
     def is_same_patient(hvf_obj1, hvf_obj2):
 
         name_bool = (
-            hvf_obj1.metadata.get(HVF_Object.KEYLABEL_NAME).lower()
-            == hvf_obj2.metadata.get(HVF_Object.KEYLABEL_NAME).lower()
+            hvf_obj1.metadata.get(Hvf_Object.KEYLABEL_NAME).lower()
+            == hvf_obj2.metadata.get(Hvf_Object.KEYLABEL_NAME).lower()
         )
 
-        id_bool = hvf_obj1.metadata.get(HVF_Object.KEYLABEL_ID) == hvf_obj2.metadata.get(HVF_Object.KEYLABEL_ID)
+        id_bool = hvf_obj1.metadata.get(Hvf_Object.KEYLABEL_ID) == hvf_obj2.metadata.get(Hvf_Object.KEYLABEL_ID)
 
-        dob_bool = hvf_obj1.metadata.get(HVF_Object.KEYLABEL_DOB) == hvf_obj2.metadata.get(HVF_Object.KEYLABEL_DOB)
+        dob_bool = hvf_obj1.metadata.get(Hvf_Object.KEYLABEL_DOB) == hvf_obj2.metadata.get(Hvf_Object.KEYLABEL_DOB)
 
         return name_bool and id_bool and dob_bool

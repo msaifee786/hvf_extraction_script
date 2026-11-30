@@ -245,7 +245,6 @@ class Hvf_Export:
     def get_hvf_plot_from_line(line, plot_type, icon_type):
 
         plot_name = ""
-        plot_values_array = 0
 
         if plot_type == Hvf_Plot_Array.PLOT_RAW:
             plot_name = "raw"
