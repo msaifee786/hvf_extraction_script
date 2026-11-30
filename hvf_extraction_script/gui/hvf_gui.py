@@ -165,13 +165,47 @@ class QueueWriter(io.TextIOBase):
 
 
 ###############################################################################
+# Parallel workers (run in separate processes - the extraction library keeps
+# global state, so threads can't be used). Must be module-level so they can be
+# pickled and started on Windows.
+###############################################################################
+
+
+def default_worker_count():
+    cpus = os.cpu_count() or 1
+    # Leave a core free for the UI; each worker can use a few hundred MB of RAM
+    return max(1, min(cpus - 1, 4))
+
+
+def _worker_init():
+    from hvf_extraction_script.utilities.logger import Logger
+
+    Logger.set_logger_level(Logger.DEBUG_FLAG_ERROR)
+    if sys.stdout is None:  # pythonw.exe child processes
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+
+
+def _worker_extract(path, rekognition, json_out_path=None):
+    """Extracts one report image. Returns the Hvf_Object, or writes it to json_out_path."""
+    from hvf_extraction_script.hvf_data.hvf_object import Hvf_Object
+
+    obj = Hvf_Object.get_hvf_object_from_image(read_image(path), rekognition=rekognition)
+    obj.release_saved_image()
+    if json_out_path:
+        write_text(json_out_path, obj.serialize_to_json())
+        return None
+    return obj
+
+
+###############################################################################
 # Worker: runs a processing job in a background thread
 ###############################################################################
 
 
 class Job:
-    def __init__(self, mode, input_path, output_path, rekognition, msg_queue):
+    def __init__(self, mode, input_path, output_path, rekognition, msg_queue, workers=1):
         self.mode = mode
+        self.workers = max(1, int(workers))
         self.input_path = input_path
         self.output_path = output_path
         self.rekognition = rekognition
@@ -208,6 +242,58 @@ class Job:
                 self.log(f"    FAILED: {e.__class__.__name__}: {e}")
         self.progress(total, total)
 
+    # --- parallel version for image extraction (the slow, CPU-bound part) ---
+    def _process_images(self, files, json_out_for=None):
+        """Extracts files (in parallel if workers > 1). Returns {basename: Hvf_Object}
+        in input order (empty if json_out_for is given - results go straight to disk)."""
+        total = len(files)
+        results = {}
+
+        if self.workers == 1 or total == 1:
+
+            def do(path):
+                obj = _worker_extract(path, self.rekognition, json_out_for(path) if json_out_for else None)
+                if obj is not None:
+                    results[os.path.basename(path)] = obj
+
+            self._process_each(files, os.path.basename, do)
+            return results
+
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        n = min(self.workers, total)
+        self.log(f"Processing with {n} parallel workers")
+        self.progress(0, total)
+        done = 0
+        executor = ProcessPoolExecutor(max_workers=n, initializer=_worker_init)
+        try:
+            futures = {
+                executor.submit(_worker_extract, p, self.rekognition, json_out_for(p) if json_out_for else None): p
+                for p in files
+            }
+            for fut in as_completed(futures):
+                name = os.path.basename(futures[fut])
+                done += 1
+                try:
+                    obj = fut.result()
+                    if obj is not None:
+                        results[name] = obj
+                    self.successes += 1
+                    self.log(f"[{done}/{total}] {name}")
+                except Exception as e:
+                    self.failures.append((name, str(e)))
+                    self.log(f"[{done}/{total}] {name}\n    FAILED: {e.__class__.__name__}: {e}")
+                self.progress(done, total, name)
+                if self.cancel_event.is_set():
+                    break
+        finally:
+            # On cancel: drop queued files; files already being processed finish first
+            executor.shutdown(wait=True, cancel_futures=True)
+
+        self.check_cancel()
+        order = [os.path.basename(p) for p in files]
+        return {k: results[k] for k in order if k in results}
+
     # --- entry point ---
     def run(self):
         from hvf_extraction_script.utilities.logger import Logger
@@ -227,14 +313,6 @@ class Job:
             self.q.put(("error", f"{e.__class__.__name__}: {e}"))
 
     # --- extraction helpers ---
-    def _extract_image(self, path):
-        from hvf_extraction_script.hvf_data.hvf_object import Hvf_Object
-
-        img = read_image(path)
-        obj = Hvf_Object.get_hvf_object_from_image(img, rekognition=self.rekognition)
-        obj.release_saved_image()
-        return obj
-
     def _json_name(self, src_path):
         return os.path.join(self.output_path, os.path.basename(src_path) + ".txt")
 
@@ -245,12 +323,7 @@ class Job:
         files = list_files(self.input_path, IMAGE_EXTS)
         if not files:
             raise ValueError("No image files (.png/.jpg/.bmp/.tif) found in the selected folder")
-        results = {}
-
-        def do(path):
-            results[os.path.basename(path)] = self._extract_image(path)
-
-        self._process_each(files, os.path.basename, do)
+        results = self._process_images(files)
         self._write_sheet(Hvf_Export, results)
 
     def _run_json_to_sheet(self):
@@ -281,11 +354,7 @@ class Job:
         if not files:
             raise ValueError("No image files (.png/.jpg/.bmp/.tif) found in the selected folder")
         os.makedirs(self.output_path, exist_ok=True)
-
-        def do(path):
-            write_text(self._json_name(path), self._extract_image(path).serialize_to_json())
-
-        self._process_each(files, os.path.basename, do)
+        self._process_images(files, json_out_for=self._json_name)
 
     def _run_dcm_to_json(self):
         import pydicom
@@ -409,7 +478,7 @@ class HvfApp(tk.Tk):
         ttk.Button(io_box, text="Browse…", command=self._browse_output).grid(row=1, column=2, pady=(6, 0))
 
         # --- OCR engine ---
-        self.ocr_box = ttk.LabelFrame(root, text="3. OCR engine (image modes only)", padding=8)
+        self.ocr_box = ttk.LabelFrame(root, text="3. OCR engine and speed (image modes only)", padding=8)
         self.ocr_box.grid(row=3, column=0, columnspan=3, sticky="ew", pady=6)
         self.ocr_var = tk.StringVar(value="tesseract")
         self.rb_tess = ttk.Radiobutton(
@@ -425,6 +494,17 @@ class HvfApp(tk.Tk):
         self.rb_aws.grid(row=0, column=1, sticky="w")
         self.ocr_status = ttk.Label(self.ocr_box, style="Muted.TLabel")
         self.ocr_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        wf = ttk.Frame(self.ocr_box)
+        wf.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(wf, text="Reports processed at once:").pack(side="left")
+        self.workers_var = tk.IntVar(value=default_worker_count())
+        self.workers_spin = ttk.Spinbox(wf, from_=1, to=max(1, os.cpu_count() or 1), width=4, textvariable=self.workers_var)
+        self.workers_spin.pack(side="left", padx=6)
+        ttk.Label(
+            wf, text=f"(this PC has {os.cpu_count() or 1} CPU cores; lower this if the PC runs low on memory)",
+            style="Muted.TLabel",
+        ).pack(side="left")
 
         # --- Run controls ---
         ctl = ttk.Frame(root)
@@ -520,6 +600,8 @@ class HvfApp(tk.Tk):
         state = "normal" if mode in ("img_to_sheet", "img_to_json") else "disabled"
         for w in (self.rb_aws,) + ((self.rb_tess,) if getattr(self, "tess_ok", True) else ()):
             w.configure(state=state)
+        if hasattr(self, "workers_spin"):
+            self.workers_spin.configure(state=state)
 
     def _suggest_output(self):
         """Fills in a sensible default output location next to the input."""
@@ -599,7 +681,11 @@ class HvfApp(tk.Tk):
         self._set_running(True)
         self.status_var.set("Working…")
 
-        self.job = Job(mode, src, dst, rekognition, self.q)
+        try:
+            workers = max(1, int(self.workers_var.get()))
+        except (tk.TclError, ValueError):
+            workers = 1
+        self.job = Job(mode, src, dst, rekognition, self.q, workers=workers)
         self.worker = threading.Thread(target=self.job.run, daemon=True)
         self.worker.start()
 

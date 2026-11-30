@@ -80,11 +80,15 @@ def get_dict_of_hvf_objs_from_imgs(directory):
 
         path, filename = os.path.split(hvf_img_path)
         Logger.get_logger().log_msg(Logger.DEBUG_FLAG_SYSTEM, "Reading HVF image " + filename)
-        hvf_img = File_Utils.read_image_from_file(hvf_img_path)
+        try:
+            hvf_img = File_Utils.read_image_from_file(hvf_img_path)
 
-        hvf_obj = Hvf_Object.get_hvf_object_from_image(hvf_img)
-        hvf_obj.release_saved_image()
-        dict_of_hvf_objs[filename] = hvf_obj
+            hvf_obj = Hvf_Object.get_hvf_object_from_image(hvf_img)
+            hvf_obj.release_saved_image()
+            dict_of_hvf_objs[filename] = hvf_obj
+        except Exception as e:
+            # Skip unreadable files rather than aborting the whole batch
+            Logger.get_logger().log_msg(Logger.DEBUG_FLAG_SYSTEM, "============= FAILURE on reading " + filename + ": " + str(e))
 
     return dict_of_hvf_objs
 

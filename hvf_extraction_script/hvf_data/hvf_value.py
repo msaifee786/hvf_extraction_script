@@ -628,7 +628,20 @@ class Hvf_Value:
             # First, split the slice into a character list:
 
             list_of_chars = Hvf_Value.chop_into_char_list(plot_element[y0 : 1 + y1, x0 : 1 + x1])
-            list_of_chars_backup = Hvf_Value.chop_into_char_list(plot_element[y0 : 1 + y1, x0 : 1 + x1])
+
+            # Alternatively-processed version of the same cell, used as a second opinion
+            # when a digit matches poorly. (Previously this was chopped from plot_element
+            # too, so the fallback re-ran on an identical image and could never help.)
+            # It is cropped by its own bounds; if it splits into a different number of
+            # characters we can't pair digits up, so fall back to the primary image.
+            bx0, bx1, by0, by1 = Image_Utils.crop_white_border(plot_element_backup)
+            list_of_chars_backup = None
+            if (bx1 - bx0) > 0 and (by1 - by0) > 0:
+                list_of_chars_backup = Hvf_Value.chop_into_char_list(
+                    plot_element_backup[by0 : 1 + by1, bx0 : 1 + bx1]
+                )
+            if list_of_chars_backup is None or len(list_of_chars_backup) != len(list_of_chars):
+                list_of_chars_backup = list(list_of_chars)
 
             # Check for special cases (ie, non-numeric characters)
 
@@ -712,9 +725,13 @@ class Hvf_Value:
                     if best_match > 0 and best_match < threshold_match_digit:
 
                         digit_backup = Hvf_Value.clean_slice(list_of_chars_backup[jj])
-                        best_value, best_loc, best_scale_factor, best_match = Hvf_Value.identify_digit(
+                        alt_value, alt_loc, alt_scale_factor, alt_match = Hvf_Value.identify_digit(
                             digit_backup, allow_search_zero
                         )
+
+                        # Only use the second opinion if it is actually a better match
+                        if alt_match is not None and alt_match > best_match:
+                            best_value, best_match = alt_value, alt_match
 
                     running_value = (10 * running_value) + best_value
 

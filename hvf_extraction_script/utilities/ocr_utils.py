@@ -5,6 +5,7 @@ import io
 from cmath import isclose
 from collections import defaultdict
 from operator import attrgetter
+from typing import ClassVar
 
 import boto3
 from PIL import Image
@@ -50,6 +51,32 @@ def columnise(texts, rel_tol=0.02) -> str:
 
 
 class Ocr_Utils:
+    # Tesseract handle used by do_tesserocr (callers may swap in another handle, e.g.
+    # with a different page segmentation mode)
+    OCR_API_HANDLE = None
+
+    # Cache of initialised Tesseract handles, keyed by page segmentation mode.
+    # Initialising Tesseract loads its language model (~70-170 ms), so we create each
+    # handle once per process instead of once or twice per report.
+    _TESS_HANDLES: ClassVar[dict] = {}
+
+    @staticmethod
+    def get_tesseract_handle(psm_name="SINGLE_COLUMN"):
+        from tesserocr import PSM, PyTessBaseAPI
+
+        handle = Ocr_Utils._TESS_HANDLES.get(psm_name)
+        if handle is None:
+            handle = PyTessBaseAPI(psm=getattr(PSM, psm_name))
+            Ocr_Utils._TESS_HANDLES[psm_name] = handle
+        return handle
+
+    @staticmethod
+    def reset_tesseract_state():
+        # Called at the start of each report. Clears what Tesseract's adaptive classifier
+        # learned from the previous report, so results match using a fresh handle.
+        for handle in Ocr_Utils._TESS_HANDLES.values():
+            handle.ClearAdaptiveClassifier()
+
     @staticmethod
     def perform_ocr(
         img_arr, proc_img: bool = False, column: bool = True, debug_dir: str = "", rekognition=False
@@ -86,8 +113,6 @@ class Ocr_Utils:
 
     @staticmethod
     def do_tesserocr(proc_img, img_arr, column, debug_dir):
-        from tesserocr import PSM, PyTessBaseAPI
-
         if proc_img:
             # First, preprocessor the image:
             img_arr = Image_Utils.preprocess_image(img_arr, debug_dir=debug_dir)
@@ -96,8 +121,7 @@ class Ocr_Utils:
         img_pil = Image.fromarray(img_arr)
 
         if not Ocr_Utils.OCR_API_HANDLE:
-            Ocr_Utils.OCR_API_HANDLE = PyTessBaseAPI(psm=PSM.SINGLE_COLUMN)
-            # Ocr_Utils.OCR_API_HANDLE = PyTessBaseAPI(psm=PSM.SINGLE_BLOCK)
+            Ocr_Utils.OCR_API_HANDLE = Ocr_Utils.get_tesseract_handle("SINGLE_COLUMN")
 
         Ocr_Utils.OCR_API_HANDLE.SetImage(img_pil)
         Ocr_Utils.OCR_API_HANDLE.SetSourceResolution(200)

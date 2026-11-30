@@ -6,7 +6,6 @@
 #
 ###############################################################################
 
-from functools import reduce
 
 # Import necessary packages
 import cv2
@@ -90,44 +89,69 @@ class Image_Utils:
     def crop_white_border(image):
 
         # Crop out the borders so we just have the central values - this allows us
-        # to standardize size
-        # First, crop the white border out of the element to get just the core icon:
-        x0, y0 = 0, 0
-        x1, y1 = np.size(image, 1) - 1, np.size(image, 0) - 1
-
+        # to standardize size. Vectorized with NumPy (this is called several times per
+        # plot cell, so the previous pixel-by-pixel Python loops were a hotspot).
+        #
+        # Return convention (kept identical to the original loop implementation):
+        #   y0 = index of the last all-white row before the first non-white row (or 0)
+        #   y1 = index of the first all-white row after the last non-white row (or h-1)
+        #   likewise for x0/x1 with columns. For a fully white image this yields
+        #   y0 = h-1 and y1 = min(1, h-1), so callers see a non-positive height.
         element_mask = image > 0
 
-        # Find bounding ys:
-        for row_index in range(0, np.size(image, 0)):
-            if reduce((lambda x, y: x and y), element_mask[row_index, :]):  # All white row
-                y0 = row_index
-                continue
-            else:  # We have at least 1 black pixel - stop
-                break
-
-        for row_index in range(np.size(image, 0) - 1, 0, -1):
-            if reduce((lambda x, y: x and y), element_mask[row_index, :]):  # All white row
-                y1 = row_index
-                continue
-            else:  # We have at least 1 black pixel - stop
-                break
-
-        # Find bounding xs:
-        for col_index in range(0, np.size(image, 1)):
-            if reduce((lambda x, y: x and y), element_mask[:, col_index]):  # All white row
-                x0 = col_index
-                continue
-            else:  # We have at least 1 black pixel - stop
-                break
-
-        for col_index in range(np.size(image, 1) - 1, 0, -1):
-            if reduce((lambda x, y: x and y), element_mask[:, col_index]):  # All white row
-                x1 = col_index
-                continue
-            else:  # We have at least 1 black pixel - stop
-                break
+        y0, y1 = Image_Utils._white_border_bounds(element_mask.all(axis=1))
+        x0, x1 = Image_Utils._white_border_bounds(element_mask.all(axis=0))
 
         return x0, x1, y0, y1
+
+    @staticmethod
+    def _white_border_bounds(white_lines):
+        n = len(white_lines)
+        non_white = np.flatnonzero(~white_lines)
+
+        if len(non_white) == 0:
+            return n - 1, min(1, n - 1)
+
+        first, last = int(non_white[0]), int(non_white[-1])
+        lo = first - 1 if first > 0 else 0
+        hi = last + 1 if last < n - 1 else n - 1
+        return lo, hi
+
+    ###############################################################################
+    # Slices an image (same arguments/rounding as slice_image) and applies an OpenCV
+    # adaptive threshold to just that region.
+    #
+    # Equivalent pixel-for-pixel to thresholding the WHOLE image and then slicing,
+    # because the adaptive threshold only looks at a (block_size x block_size)
+    # neighbourhood: we pad the slice with real neighbouring pixels by block_size//2
+    # before thresholding, then crop the padding off. Avoids binarizing the full page
+    # (several hundred ms on a 300 dpi scan) once per plot.
+    @staticmethod
+    def slice_and_threshold(image, y_ratio, y_size, x_ratio, x_size, adaptive_method, threshold_type, block_size, c):
+
+        height = np.size(image, 0)
+        width = np.size(image, 1)
+
+        y1 = int(height * y_ratio)
+        y2 = int(height * (y_ratio + y_size))
+        x1 = int(width * x_ratio)
+        x2 = int(width * (x_ratio + x_size))
+
+        # Clamp exactly as NumPy slicing would:
+        y1, y2 = max(0, min(y1, height)), max(0, min(y2, height))
+        x1, x2 = max(0, min(x1, width)), max(0, min(x2, width))
+        if y2 <= y1 or x2 <= x1:
+            return image[y1:y2, x1:x2].copy()
+
+        pad = block_size // 2 + 1
+        py1, py2 = max(0, y1 - pad), min(height, y2 + pad)
+        px1, px2 = max(0, x1 - pad), min(width, x2 + pad)
+
+        region = cv2.adaptiveThreshold(
+            np.ascontiguousarray(image[py1:py2, px1:px2]), 255, adaptive_method, threshold_type, block_size, c
+        )
+
+        return np.ascontiguousarray(region[y1 - py1 : y2 - py1, x1 - px1 : x2 - px1])
 
     ###############################################################################
     # Helper function for bounding box area of a contour

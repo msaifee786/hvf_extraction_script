@@ -14,6 +14,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 if __name__ == "__main__":
+    # Needed for parallel processing if this is ever frozen into a Windows .exe
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     try:
         from hvf_extraction_script.gui.hvf_gui import main
 

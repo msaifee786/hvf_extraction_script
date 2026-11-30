@@ -133,12 +133,16 @@ class Hvf_Plot_Array:
 
         self.plot_image = plot_image
 
+        # True if the plot could not be located/extracted at all (array holds '?' markers)
+        self.extraction_failed = False
+
     ###############################################################################
     # Factory method - get a plot from image
     @staticmethod
     def get_plot_from_image(hvf_image_gray, plot_type, icon_type, y_ratio, y_size, x_ratio, x_size):
         plot_array = None
         plot_img = None
+        extraction_failed = False
 
         # If this is a pattern plot, make sure to check if pattern was generated:
         if plot_type == Hvf_Plot_Array.PLOT_PATTERN_DEV and Hvf_Plot_Array.is_pattern_not_shown(
@@ -152,9 +156,39 @@ class Hvf_Plot_Array:
                     hvf_image_gray, y_ratio, y_size, x_ratio, x_size, plot_type, icon_type
                 )
             except Exception as e:
-                print(f"WARN: failed Hvf_Value.get_plot_from_image(): {plot_type}, {icon_type}\n{e!s}")
+                Logger.get_logger().log_msg(
+                    Logger.DEBUG_FLAG_WARNING, f"Failed to extract plot {plot_type}/{icon_type}: {e!s}"
+                )
+                # Rather than leaving the plot as None (which crashed serialization/export
+                # later and lost the whole report), fill it with failure markers ('?') so
+                # the rest of the report is still usable and the failure is visible.
+                plot_array = Hvf_Plot_Array.get_failure_plot_array(icon_type)
+                extraction_failed = True
 
-        return Hvf_Plot_Array(plot_type, icon_type, plot_array, plot_img)
+        plot_obj = Hvf_Plot_Array(plot_type, icon_type, plot_array, plot_img)
+        plot_obj.extraction_failed = extraction_failed
+        return plot_obj
+
+    ###############################################################################
+    # Returns a 10x10 plot array with failure markers in every testable cell (and
+    # blanks elsewhere) - used when a whole plot cannot be located/extracted
+    @staticmethod
+    def get_failure_plot_array(icon_type):
+        if icon_type == Hvf_Plot_Array.PLOT_PERC:
+            arr = np.zeros((Hvf_Plot_Array.NUM_OF_PLOT_COLS, Hvf_Plot_Array.NUM_OF_PLOT_ROWS), dtype=Hvf_Perc_Icon)
+            fail = Hvf_Perc_Icon.PERC_FAILURE_CHAR
+            blank = Hvf_Perc_Icon.PERC_NO_VALUE_CHAR
+            make = Hvf_Perc_Icon.get_perc_icon_from_char
+        else:
+            arr = np.zeros((Hvf_Plot_Array.NUM_OF_PLOT_COLS, Hvf_Plot_Array.NUM_OF_PLOT_ROWS), dtype=Hvf_Value)
+            fail = Hvf_Value.VALUE_FAILURE_CHAR
+            blank = ""
+            make = Hvf_Value.get_value_from_display_string
+
+        for x in range(Hvf_Plot_Array.NUM_OF_PLOT_COLS):
+            for y in range(Hvf_Plot_Array.NUM_OF_PLOT_ROWS):
+                arr[x, y] = make(fail if Hvf_Plot_Array.PLOT_ELEMENT_BOOLEAN_MASK[y][x] else blank)
+        return arr
 
     ###############################################################################
     # Factory method - get a plot from array (for use in deserialization)
@@ -277,9 +311,11 @@ class Hvf_Plot_Array:
         height = np.size(hvf_image_gray, 0)
         width = np.size(hvf_image_gray, 1)
 
-        # Slice image:
-        hvf_image_gray = Image_Utils.preprocess_image(hvf_image_gray)
-        sliced_img = Image_Utils.slice_image(hvf_image_gray, y_ratio, y_size, x_ratio, x_size)
+        # Slice and binarize (same as Image_Utils.preprocess_image on the full image,
+        # then slicing - but only processes the region we need):
+        sliced_img = Image_Utils.slice_and_threshold(
+            hvf_image_gray, y_ratio, y_size, x_ratio, x_size, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2
+        )
 
         # Try to detect a bounding box:
         top_left, w, h = Hvf_Plot_Array.get_bounding_box(sliced_img)
@@ -306,8 +342,10 @@ class Hvf_Plot_Array:
     def get_plot(hvf_image_gray, y_ratio, y_size, x_ratio, x_size, plot_type, icon_type):
         plot_image = Image_Utils.slice_image(hvf_image_gray, y_ratio, y_size, x_ratio, x_size)
 
-        hvf_image_gray_process = Image_Utils.preprocess_image(hvf_image_gray.copy())
-        plot_image_process = Image_Utils.slice_image(hvf_image_gray_process, y_ratio, y_size, x_ratio, x_size)
+        # Binarize just this slice (pixel-identical to preprocessing the whole page then slicing)
+        plot_image_process = Image_Utils.slice_and_threshold(
+            hvf_image_gray, y_ratio, y_size, x_ratio, x_size, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2
+        )
 
         # Get bounding box from processed image:
         top_left, w, h = Hvf_Plot_Array.get_bounding_box(plot_image_process)
@@ -510,8 +548,10 @@ class Hvf_Plot_Array:
             Logger.get_logger().log_msg(Logger.DEBUG_FLAG_DEBUG, "Threshold pixel value: " + str(threshold_pixel_value))
             # The bottom line tends to be problematic (still some residual Left
             # after erasing matching icon) so manually look for residual
-            while True:
-                sum_pixels = sum(plot_image[row_index, x_start:x_end])
+            while row_index < np.size(plot_image, 0):
+                # Sum in int64: Python's sum() over uint8 pixels wraps around at 256 under
+                # NumPy 2, which made this loop keep blanking rows (erasing plot values)
+                sum_pixels = int(np.sum(plot_image[row_index, x_start:x_end], dtype=np.int64))
                 Logger.get_logger().log_msg(Logger.DEBUG_FLAG_DEBUG, "Sum pixels: " + str(sum_pixels))
 
                 if sum_pixels < threshold_pixel_value:
@@ -900,8 +940,10 @@ class Hvf_Plot_Array:
                             Logger.get_logger().log_msg(
                                 Logger.DEBUG_FLAG_WARNING, "Cell " + str(x) + "," + str(y) + ": Value detection failure"
                             )
-                            cell_object = Hvf_Value.get_value_from_display_string(Hvf_Value.VALUE_FAILURE)
-                            raise Exception(str(e))
+                            Logger.get_logger().log_msg(Logger.DEBUG_FLAG_DEBUG, str(e))
+                            # Mark just this cell as a failure ('?') and carry on, instead of
+                            # discarding all ~54 values in the plot because of one cell
+                            cell_object = Hvf_Value.get_value_from_display_string(Hvf_Value.VALUE_FAILURE_CHAR)
 
                     else:
                         # This is a no-detect element, so just instantiate a blank:

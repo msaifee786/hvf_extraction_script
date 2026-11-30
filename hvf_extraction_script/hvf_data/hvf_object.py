@@ -272,53 +272,77 @@ class Hvf_Object:
         if debug_dir:
             print(f">>> layout_version {layout_version}, width {width}")
 
-        tag_failed = False
-        # Get absolute raw value plot:
-        try:
-            raw_value_array = cls.get_abs_raw_val_plot(hvf_image_gray, layout_version)
-        except Exception:
-            raw_value_array = None
-            tag_failed = True
+        # Extract the five plots. A plot that can't be found comes back filled with
+        # failure markers ('?') and extraction_failed=True, rather than None.
+        def extract(func, *args, plot_type, icon_type):
+            try:
+                return func(*args)
+            except Exception as e:
+                Logger.get_logger().log_msg(Logger.DEBUG_FLAG_WARNING, f"Plot extraction error: {e!s}")
+                plot_obj = Hvf_Plot_Array(plot_type, icon_type, Hvf_Plot_Array.get_failure_plot_array(icon_type), None)
+                plot_obj.extraction_failed = True
+                return plot_obj
 
-        # Get deviation value plots (both absolute and pattern):
-        try:
-            abs_dev_value_array = cls.get_abs_deviation_val_plot(hvf_image_gray)
-        except Exception:
-            abs_dev_value_array = None
-            tag_failed = True
-        try:
-            pat_dev_value_array = cls.get_pattern_deviation_val_plot(hvf_image_gray)
-        except Exception:
-            pat_dev_value_array = None
-            tag_failed = True
-
-        # Now, get the deviation percentile plots (both absolute and pattern):
-        try:
-            abs_dev_percentile_array = cls.get_abs_deviation_perc_plot(hvf_image_gray)
-        except Exception:
-            abs_dev_percentile_array = None
-            tag_failed = True
-        try:
-            pat_dev_percentile_array = cls.get_pattern_deviation_perc_plot(hvf_image_gray)
-        except Exception:
-            pat_dev_percentile_array = None
-            tag_failed = True
+        P, V, PC = Hvf_Plot_Array, Hvf_Plot_Array.PLOT_VALUE, Hvf_Plot_Array.PLOT_PERC
+        raw_value_array = extract(
+            cls.get_abs_raw_val_plot, hvf_image_gray, layout_version, plot_type=P.PLOT_RAW, icon_type=V
+        )
+        abs_dev_value_array = extract(
+            cls.get_abs_deviation_val_plot, hvf_image_gray, plot_type=P.PLOT_TOTAL_DEV, icon_type=V
+        )
+        pat_dev_value_array = extract(
+            cls.get_pattern_deviation_val_plot, hvf_image_gray, plot_type=P.PLOT_PATTERN_DEV, icon_type=V
+        )
+        abs_dev_percentile_array = extract(
+            cls.get_abs_deviation_perc_plot, hvf_image_gray, plot_type=P.PLOT_TOTAL_DEV, icon_type=PC
+        )
+        pat_dev_percentile_array = extract(
+            cls.get_pattern_deviation_perc_plot, hvf_image_gray, plot_type=P.PLOT_PATTERN_DEV, icon_type=PC
+        )
+        all_plots = [
+            raw_value_array,
+            abs_dev_value_array,
+            pat_dev_value_array,
+            abs_dev_percentile_array,
+            pat_dev_percentile_array,
+        ]
 
         # Get header metadata:
         metadata = cls.get_header_metadata_from_hvf_image(cls, hvf_image_gray, layout_version)
 
-        # Then validate the field size/laterality based on layout of field:
-        if not tag_failed and abs_dev_value_array.plot_array is not None:
+        # Validate the field size/laterality based on the layout of the total deviation
+        # plot (only possible if that plot was read):
+        # If the plot has unreadable cells ('?') and the header gave a valid field size,
+        # trust the header rather than a shape inferred from an imperfect plot.
+        header_field_ok = metadata.get(Hvf_Object.KEYLABEL_FIELD_SIZE) in (
+            Hvf_Object.HVF_10_2,
+            Hvf_Object.HVF_24_2,
+            Hvf_Object.HVF_30_2,
+        )
+        plot_has_failures = any(
+            cell.get_value() == Hvf_Value.VALUE_FAILURE for cell in np.ravel(abs_dev_value_array.plot_array)
+        )
+        if not abs_dev_value_array.extraction_failed and not (plot_has_failures and header_field_ok):
             field_size_laterality_dict = Hvf_Object.get_field_size_laterality_from_plot(abs_dev_value_array)
             metadata.update(field_size_laterality_dict)
-            # Then, get the metric metadata (need to know field size):
-            metric_metadata = cls.get_metric_metadata_from_hvf_image(
-                cls, hvf_image_gray, layout_version, metadata[Hvf_Object.KEYLABEL_FIELD_SIZE]
-            )
-            metadata.update(metric_metadata)
 
-        else:
+        if all(p.extraction_failed for p in all_plots):
+            # Nothing recognisable as an HVF printout
             layout_version = Hvf_Object.HVF_LAYOUT_UNK
+        else:
+            # MD/PSD/VFI come from OCR text, not from the plots, so read them even if a
+            # plot failed (previously they were skipped whenever any plot failed).
+            # Field size (needed for the v3 label) falls back to the header value.
+            try:
+                metric_metadata = cls.get_metric_metadata_from_hvf_image(
+                    cls,
+                    hvf_image_gray,
+                    layout_version,
+                    metadata.get(Hvf_Object.KEYLABEL_FIELD_SIZE, Regex_Utils.REGEX_FAILURE),
+                )
+                metadata.update(metric_metadata)
+            except Exception as e:
+                Logger.get_logger().log_msg(Logger.DEBUG_FLAG_WARNING, f"MD/PSD/VFI extraction error: {e!s}")
 
         layout_dict = {Hvf_Object.KEYLABEL_LAYOUT: layout_version}
 
@@ -998,13 +1022,20 @@ class Hvf_Object:
                 header_slice, proc_img=True, debug_dir=Hvf_Object.debug_dir, column=False, rekognition=self.rekognition
             )
         else:
-            from tesserocr import PSM, PyTessBaseAPI  # type: ignore
-
-            Ocr_Utils.OCR_API_HANDLE = PyTessBaseAPI(psm=PSM.SPARSE_TEXT_OSD)
-            header_text = Ocr_Utils.perform_ocr(
-                header_slice, proc_img=True, debug_dir=Hvf_Object.debug_dir, column=False, rekognition=self.rekognition
-            )
-            Ocr_Utils.OCR_API_HANDLE = None
+            # Reuse cached Tesseract handles (previously two new handles were created for
+            # every report, and the sparse-text one was never released)
+            Ocr_Utils.reset_tesseract_state()
+            Ocr_Utils.OCR_API_HANDLE = Ocr_Utils.get_tesseract_handle("SPARSE_TEXT_OSD")
+            try:
+                header_text = Ocr_Utils.perform_ocr(
+                    header_slice,
+                    proc_img=True,
+                    debug_dir=Hvf_Object.debug_dir,
+                    column=False,
+                    rekognition=self.rekognition,
+                )
+            finally:
+                Ocr_Utils.OCR_API_HANDLE = Ocr_Utils.get_tesseract_handle("SINGLE_COLUMN")
 
         # partial_fuzz_score = fuzz.partial_ratio("Date of Birth", header_text);
         partial_fuzz_score = fuzz.partial_ratio("Fixation", header_text)
@@ -1079,10 +1110,23 @@ class Hvf_Object:
     def get_header_metadata_from_hvf_image(self, hvf_image_gray, layout_version):
         # hvf_image_gray = Image_Utils.preprocess_image(hvf_image_gray);
 
-        # First, convert grayscale -> black and white, to optimize text detection
-        hvf_image_gray = cv2.bitwise_not(
-            cv2.adaptiveThreshold(hvf_image_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 11, 5)
-        )
+        # First, convert grayscale -> black and white, to optimize text detection.
+        # Done per slice via bw_slice (pixel-identical to binarizing the whole page first,
+        # but only processes the header regions).
+        def bw_slice(y_ratio, y_size, x_ratio, x_size):
+            return cv2.bitwise_not(
+                Image_Utils.slice_and_threshold(
+                    hvf_image_gray,
+                    y_ratio,
+                    y_size,
+                    x_ratio,
+                    x_size,
+                    cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                    cv2.THRESH_BINARY_INV,
+                    11,
+                    5,
+                )
+            )
 
         # We get the metadata by:
         # 1. Slicing image (as finely as possible, to optimize OCR)
@@ -1105,7 +1149,7 @@ class Hvf_Object:
         # Contains: Name, ID, HVF size, reliability data, fovea, etc
 
         # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-        header_slice_image1 = Image_Utils.slice_image(hvf_image_gray, 0, 0.27, 0, 0.33)
+        header_slice_image1 = bw_slice(0, 0.27, 0, 0.33)
         header_text1 = Ocr_Utils.perform_ocr(
             header_slice_image1, debug_dir=Hvf_Object.debug_dir, rekognition=self.rekognition
         )
@@ -1130,7 +1174,7 @@ class Hvf_Object:
             # Width: 0.31 -> 0.547
             # Contains: Stimulus, background, and strategy
             # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-            header_slice_image2 = Image_Utils.slice_image(hvf_image_gray, 0, 0.27, 0.31, (0.547 - 0.31))
+            header_slice_image2 = bw_slice(0, 0.27, 0.31, (0.547 - 0.31))
             header_text2 = Ocr_Utils.perform_ocr(
                 header_slice_image2, debug_dir=Hvf_Object.debug_dir, rekognition=self.rekognition
             )
@@ -1140,7 +1184,7 @@ class Hvf_Object:
             # Width: 0.52 -> 0.758 (vs 0.83 to overshoot a little given different layout low/high resolution)
             # Contains: pupil diameter, visual acuity, Rx
             # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-            header_slice_image3 = Image_Utils.slice_image(hvf_image_gray, 0, 0.27, 0.547, (0.83 - 0.547))
+            header_slice_image3 = bw_slice(0, 0.27, 0.547, (0.83 - 0.547))
             header_text3 = Ocr_Utils.perform_ocr(
                 header_slice_image3, debug_dir=Hvf_Object.debug_dir, rekognition=self.rekognition
             )
@@ -1157,7 +1201,7 @@ class Hvf_Object:
             # Width: 0.403 -> 0.75
             # Contains: Stimulus, background, and strategy
             # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-            header_slice_image_middle = Image_Utils.slice_image(hvf_image_gray, 0, 0.25, 0.403, (0.75 - 0.403))
+            header_slice_image_middle = bw_slice(0, 0.25, 0.403, (0.75 - 0.403))
             header_text_middle = Ocr_Utils.perform_ocr(
                 header_slice_image_middle, debug_dir=Hvf_Object.debug_dir, rekognition=self.rekognition
             )
@@ -1168,7 +1212,7 @@ class Hvf_Object:
         # Contains: laterality, DOB, date of test, time and age
 
         # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-        header_slice_image4 = Image_Utils.slice_image(hvf_image_gray, 0, 0.27, 0.705, (1.0 - 0.705))
+        header_slice_image4 = bw_slice(0, 0.27, 0.705, (1.0 - 0.705))
         header_text4 = Ocr_Utils.perform_ocr(
             header_slice_image4, debug_dir=Hvf_Object.debug_dir, rekognition=self.rekognition
         )
@@ -1444,9 +1488,12 @@ class Hvf_Object:
         # ===== TEST DURATION DETECTION =====
         field, tokenized_header1_list = Regex_Utils.fuzzy_regex("Test Duration: ", tokenized_header1_list)
         # Sometimes get trailing characters from other fields, cleave them off
-        field = field.split()[0]
-        field = Regex_Utils.remove_spaces(field)
-        field = Regex_Utils.remove_non_numeric(field, [":"])
+        # (guarded: an empty match used to raise IndexError and lose the whole report,
+        # and a failed match was silently turned into an empty string)
+        if field != Regex_Utils.REGEX_FAILURE:
+            field = field.split()[0] if field.split() else ""
+            field = Regex_Utils.remove_spaces(field)
+            field = Regex_Utils.remove_non_numeric(field, [":"])
         # field = Regex_Utils.clean_nonascii(field);
         hvf_metadata[Hvf_Object.KEYLABEL_TEST_DURATION] = field
 
@@ -1535,9 +1582,23 @@ class Hvf_Object:
     def get_metric_metadata_from_hvf_image(self, hvf_image_gray, layout_version, field_size):
         # Image processing for optimization:
         # First, convert grayscale -> black and white, to optimize text detection
-        hvf_image_gray = cv2.bitwise_not(
-            cv2.adaptiveThreshold(hvf_image_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 11, 5)
-        )
+        # (binarizes just the slice; identical to thresholding the full page first)
+        def bw_slice(y_ratio, y_size, x_ratio, x_size):
+            return cv2.bitwise_not(
+                Image_Utils.slice_and_threshold(
+                    hvf_image_gray,
+                    y_ratio,
+                    y_size,
+                    x_ratio,
+                    x_size,
+                    cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                    cv2.THRESH_BINARY_INV,
+                    11,
+                    5,
+                )
+            )
+
+        dev_val_slice_image = None
 
         # Slice+OCR bottom right
         # Contains: MD, PSD, VFI
@@ -1546,20 +1607,24 @@ class Hvf_Object:
 
         if layout_version == Hvf_Object.HVF_LAYOUT_V1:
             # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-            dev_val_slice_image = Image_Utils.slice_image(hvf_image_gray, 0.5, 0.15, 0.70, 0.35)
+            dev_val_slice_image = bw_slice(0.5, 0.15, 0.70, 0.35)
 
         # if layout_version in [Hvf_Object.HVF_LAYOUT_V2, Hvf_Object.HVF_LAYOUT_V3]:
         if layout_version == Hvf_Object.HVF_LAYOUT_V2:
             # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-            dev_val_slice_image = Image_Utils.slice_image(hvf_image_gray, 0.45, 0.2, 0.65, 0.35)
+            dev_val_slice_image = bw_slice(0.45, 0.2, 0.65, 0.35)
 
         if layout_version == Hvf_Object.HVF_LAYOUT_V2_GPA:
             # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-            dev_val_slice_image = Image_Utils.slice_image(hvf_image_gray, 0.19, 0.1, 0.60, 0.40)
+            dev_val_slice_image = bw_slice(0.19, 0.1, 0.60, 0.40)
 
         if layout_version == Hvf_Object.HVF_LAYOUT_V3:
             # Recall arguments: (image, y_ratio, y_size, x_ratio, x_size)
-            dev_val_slice_image = Image_Utils.slice_image(hvf_image_gray, 0.5, 0.15, 0.65, 0.35)
+            dev_val_slice_image = bw_slice(0.5, 0.15, 0.65, 0.35)
+
+        if dev_val_slice_image is None:
+            # Unknown layout - no known location for MD/PSD/VFI
+            return {}
 
         global_threshold = 0.00001
         relative_threshold = 0.000005
