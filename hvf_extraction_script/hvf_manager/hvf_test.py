@@ -502,7 +502,7 @@ class Hvf_Test:
             expected = reference_hvf_obj.pat_dev_value_array
 
             # Need to check if pattern plot has been generated, or if fields are too depressed
-            if isinstance(actual.plot_array) == isinstance(expected.plot_array):
+            if isinstance(actual.plot_array, str) == isinstance(expected.plot_array, str):
 
                 if actual.is_pattern_not_generated():
 
@@ -588,7 +588,7 @@ class Hvf_Test:
 
             # Need to check if pattern plot has been generated, or if fields are too depressed
 
-            if isinstance(actual.plot_array) == isinstance(expected.plot_array):
+            if isinstance(actual.plot_array, str) == isinstance(expected.plot_array, str):
 
                 if (type(actual.plot_array) == str) and (str(actual.plot_array) == Hvf_Object.NO_PATTERN_DETECT):
 
@@ -682,6 +682,16 @@ class Hvf_Test:
 
         Logger.get_logger().log_msg(debug_level, "Total number of tests: " + str(num_tests))
 
+        if num_tests == 0:
+            Logger.get_logger().log_msg(debug_level, "No tests completed - no metrics to report")
+            return ""
+
+        def rate(errors, total):
+            # 4 decimals plus a percentage (3 decimals hid small but real error rates)
+            if total == 0:
+                return "n/a"
+            return f"{errors / total:.4f} ({100 * errors / total:.2f}%)"
+
         list_of_times = list(map(lambda x: x["time"], testing_data_list))
         average_time = round(sum(list_of_times) / len(list_of_times))
 
@@ -692,7 +702,7 @@ class Hvf_Test:
 
         metadata_total = sum(list(map(lambda x: x["metadata_vals"], testing_data_list)))
         metadata_errors = sum(list(map(lambda x: len(x["metadata_errors"]), testing_data_list)))
-        metadata_error_percentage = round(metadata_errors / metadata_total, 3)
+        metadata_error_percentage = rate(metadata_errors, metadata_total)
 
         Logger.get_logger().log_msg(debug_level, "Total number of metadata fields: " + str(metadata_total))
         Logger.get_logger().log_msg(debug_level, "Total number of metadata field errors: " + str(metadata_errors))
@@ -702,7 +712,7 @@ class Hvf_Test:
 
         value_total = sum(list(map(lambda x: x["value_plot_vals"], testing_data_list)))
         value_errors = sum(list(map(lambda x: len(x["value_plot_errors"]), testing_data_list)))
-        value_error_percentage = round(value_errors / value_total, 3)
+        value_error_percentage = rate(value_errors, value_total)
 
         Logger.get_logger().log_msg(debug_level, "Total number of value data points: " + str(value_total))
         Logger.get_logger().log_msg(debug_level, "Total number of value data point errors: " + str(value_errors))
@@ -712,7 +722,7 @@ class Hvf_Test:
 
         perc_total = sum(list(map(lambda x: x["perc_plot_vals"], testing_data_list)))
         perc_errors = sum(list(map(lambda x: len(x["perc_plot_errors"]), testing_data_list)))
-        perc_error_percentage = round(perc_errors / perc_total, 3)
+        perc_error_percentage = rate(perc_errors, perc_total)
 
         Logger.get_logger().log_msg(debug_level, "Total number of percentile data points: " + str(perc_total))
         Logger.get_logger().log_msg(debug_level, "Total number of percentile data point errors: " + str(perc_errors))
@@ -845,6 +855,7 @@ class Hvf_Test:
         # Declare variable to keep track of times, errors, etc
         # Will be a list of raw data --> we will calculate metrics at the end
         aggregate_testing_data_dict = {}
+        crashed_tests = []
 
         # For each file in the test folder:
         for hvf_file in os.listdir(test_data_path):
@@ -856,77 +867,94 @@ class Hvf_Test:
             # Then, find corresponding reference file
             filename_root, ext = os.path.splitext(hvf_file)
 
-            reference_hvf_obj = None
-            test_hvf_obj = None
+            try:
 
-            # How to generate hvf obj from these files depends on what type of test:
+                reference_hvf_obj = None
+                test_hvf_obj = None
 
-            if test_type == Hvf_Test.UNIT_TEST_IMAGE_VS_SERIALIZATION:
-                # Load image, convert to an hvf_obj
-                hvf_image_path = os.path.join(test_data_path, hvf_file)
-                hvf_image = File_Utils.read_image_from_file(hvf_image_path)
+                # How to generate hvf obj from these files depends on what type of test:
 
-                Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_START)
-                test_hvf_obj = Hvf_Object.get_hvf_object_from_image(hvf_image, rekognition=rekognition)
-                time_elapsed = Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_END)
+                if test_type == Hvf_Test.UNIT_TEST_IMAGE_VS_SERIALIZATION:
+                    # Load image, convert to an hvf_obj
+                    hvf_image_path = os.path.join(test_data_path, hvf_file)
+                    hvf_image = File_Utils.read_image_from_file(hvf_image_path)
 
-                serialization_path = os.path.join(reference_data_path, filename_root + ".txt")
-                serialization = File_Utils.read_text_from_file(serialization_path)
-                reference_hvf_obj = Hvf_Object.get_hvf_object_from_text(serialization)
+                    Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_START)
+                    test_hvf_obj = Hvf_Object.get_hvf_object_from_image(hvf_image, rekognition=rekognition)
+                    time_elapsed = Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_END)
 
-            elif test_type == Hvf_Test.UNIT_TEST_IMAGE_VS_DICOM:
-                # Load image, convert to an hvf_obj
-                hvf_image_path = os.path.join(test_data_path, hvf_file)
-                hvf_image = File_Utils.read_image_from_file(hvf_image_path)
+                    serialization_path = os.path.join(reference_data_path, filename_root + ".txt")
+                    serialization = File_Utils.read_text_from_file(serialization_path)
+                    reference_hvf_obj = Hvf_Object.get_hvf_object_from_text(serialization)
 
-                Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_START)
-                test_hvf_obj = Hvf_Object.get_hvf_object_from_image(hvf_image, rekognition=rekognition)
-                time_elapsed = Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_END)
+                elif test_type == Hvf_Test.UNIT_TEST_IMAGE_VS_DICOM:
+                    # Load image, convert to an hvf_obj
+                    hvf_image_path = os.path.join(test_data_path, hvf_file)
+                    hvf_image = File_Utils.read_image_from_file(hvf_image_path)
 
-                dicom_file_path = os.path.join(reference_data_path, filename_root + ".dcm")
-                dicom_ds = File_Utils.read_dicom_from_file(dicom_file_path)
-                reference_hvf_obj = Hvf_Object.get_hvf_object_from_dicom(dicom_ds)
+                    Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_START)
+                    test_hvf_obj = Hvf_Object.get_hvf_object_from_image(hvf_image, rekognition=rekognition)
+                    time_elapsed = Logger.get_logger().log_time("Test " + filename_root, Logger.TIME_END)
 
-            elif test_type == Hvf_Test.UNIT_TEST_SERIALIZATION_VS_DICOM:
+                    dicom_file_path = os.path.join(reference_data_path, filename_root + ".dcm")
+                    dicom_ds = File_Utils.read_dicom_from_file(dicom_file_path)
+                    reference_hvf_obj = Hvf_Object.get_hvf_object_from_dicom(dicom_ds)
 
-                serialization_file_path = os.path.join(test_data_path, hvf_file)
-                serialization = File_Utils.read_text_from_file(serialization_file_path)
-                test_hvf_obj = Hvf_Object.get_hvf_object_from_text(serialization)
+                elif test_type == Hvf_Test.UNIT_TEST_SERIALIZATION_VS_DICOM:
 
-                dicom_file_path = os.path.join(reference_data_path, filename_root + ".dcm")
-                dicom_ds = File_Utils.read_dicom_from_file(dicom_file_path)
-                reference_hvf_obj = Hvf_Object.get_hvf_object_from_dicom(dicom_ds)
+                    serialization_file_path = os.path.join(test_data_path, hvf_file)
+                    serialization = File_Utils.read_text_from_file(serialization_file_path)
+                    test_hvf_obj = Hvf_Object.get_hvf_object_from_text(serialization)
 
-                time_elapsed = 0
+                    dicom_file_path = os.path.join(reference_data_path, filename_root + ".dcm")
+                    dicom_ds = File_Utils.read_dicom_from_file(dicom_file_path)
+                    reference_hvf_obj = Hvf_Object.get_hvf_object_from_dicom(dicom_ds)
 
-            elif test_type == Hvf_Test.UNIT_TEST_SERIALIZATION_VS_SERIALIZATION:
+                    time_elapsed = 0
 
-                serialization_file_path = os.path.join(test_data_path, hvf_file)
-                serialization = File_Utils.read_text_from_file(serialization_file_path)
-                test_hvf_obj = Hvf_Object.get_hvf_object_from_text(serialization)
+                elif test_type == Hvf_Test.UNIT_TEST_SERIALIZATION_VS_SERIALIZATION:
 
-                ref_serialization_path = os.path.join(reference_data_path, filename_root + ".txt")
-                ref_serialization = File_Utils.read_text_from_file(ref_serialization_path)
-                reference_hvf_obj = Hvf_Object.get_hvf_object_from_text(ref_serialization)
+                    serialization_file_path = os.path.join(test_data_path, hvf_file)
+                    serialization = File_Utils.read_text_from_file(serialization_file_path)
+                    test_hvf_obj = Hvf_Object.get_hvf_object_from_text(serialization)
 
-                time_elapsed = 0
+                    ref_serialization_path = os.path.join(reference_data_path, filename_root + ".txt")
+                    ref_serialization = File_Utils.read_text_from_file(ref_serialization_path)
+                    reference_hvf_obj = Hvf_Object.get_hvf_object_from_text(ref_serialization)
 
-            else:
-                Logger.get_logger().log_msg(Logger.DEBUG_FLAG_ERROR, f"Unrecognized test type '{test_type}'")
-                return ""
+                    time_elapsed = 0
 
-            testing_data_dict, testing_msgs = Hvf_Test.test_hvf_obj(
-                filename_root, reference_hvf_obj, test_hvf_obj, time_elapsed
+                else:
+                    Logger.get_logger().log_msg(Logger.DEBUG_FLAG_ERROR, f"Unrecognized test type '{test_type}'")
+                    return ""
+
+                testing_data_dict, testing_msgs = Hvf_Test.test_hvf_obj(
+                    filename_root, reference_hvf_obj, test_hvf_obj, time_elapsed
+                )
+                testing_data_dict["time"] = time_elapsed
+
+                # Print messages
+                # for msg in testing_msgs:
+                # 	Logger.get_logger().log_msg(debug_level, msg)
+
+                aggregate_testing_data_dict[filename_root] = testing_data_dict
+
+            except Exception as e:
+                # Record the crash and keep going, so one bad file doesn't lose the whole run
+                crashed_tests.append((filename_root, f"{type(e).__name__}: {e}"))
+                Logger.get_logger().log_msg(debug_level, f"Test {filename_root}: CRASHED - {type(e).__name__}: {e}")
+
+        Hvf_Test.print_unit_test_aggregate_metrics(list(aggregate_testing_data_dict.values()))
+
+        if crashed_tests:
+            # Crashed tests have no field-level results, so they are NOT included in the error
+            # rates above - report them separately so they aren't silently dropped
+            Logger.get_logger().log_msg(debug_level, "")
+            Logger.get_logger().log_msg(
+                debug_level, f"CRASHED TESTS (not included in the rates above): {len(crashed_tests)}"
             )
-            testing_data_dict["time"] = time_elapsed
-
-            # Print messages
-            # for msg in testing_msgs:
-            # 	Logger.get_logger().log_msg(debug_level, msg)
-
-            aggregate_testing_data_dict[filename_root] = testing_data_dict
-
-        Hvf_Test.print_unit_test_aggregate_metrics(aggregate_testing_data_dict.values())
+            for name, err in crashed_tests:
+                Logger.get_logger().log_msg(debug_level, f"  - {name}: {err}")
 
         metadata_error_header_list = ["test_name", "field_name", "expected", "actual"]
         metadata_error_output = "\t".join(metadata_error_header_list) + "\n"
@@ -973,8 +1001,11 @@ class Hvf_Test:
         master_path = Hvf_Test.UNIT_TEST_MASTER_PATH
         test_type_path = os.path.join(Hvf_Test.UNIT_TEST_MASTER_PATH, test_type)
         test_name_path = os.path.join(Hvf_Test.UNIT_TEST_MASTER_PATH, test_type, test_name)
-        test_data_path = os.path.join(test_data_path, Hvf_Test.UNIT_TEST_TEST_DIR)
-        reference_data_path = os.path.join(test_data_path, Hvf_Test.UNIT_TEST_REFERENCE_DIR)
+        # Destination folders live under the test's own folder (these previously overwrote
+        # test_data_path with a path built from the *source file*, so -a never worked)
+        source_test_file = test_data_path
+        dest_test_dir = os.path.join(test_name_path, Hvf_Test.UNIT_TEST_TEST_DIR)
+        dest_reference_dir = os.path.join(test_name_path, Hvf_Test.UNIT_TEST_REFERENCE_DIR)
 
         # If they don't exist yet, create them
         create_path_if_not_present = master_path
@@ -998,14 +1029,14 @@ class Hvf_Test:
             )
             os.mkdir(create_path_if_not_present)
 
-        create_path_if_not_present = test_data_path
+        create_path_if_not_present = dest_test_dir
         if not os.path.isdir(create_path_if_not_present):
             Logger.get_logger().log_msg(
                 Logger.DEBUG_FLAG_SYSTEM, "Making new unit test directory: " + create_path_if_not_present
             )
             os.mkdir(create_path_if_not_present)
 
-        create_path_if_not_present = reference_data_path
+        create_path_if_not_present = dest_reference_dir
         if not os.path.isdir(create_path_if_not_present):
             Logger.get_logger().log_msg(
                 Logger.DEBUG_FLAG_SYSTEM, "Making new unit test directory: " + create_path_if_not_present
@@ -1014,21 +1045,21 @@ class Hvf_Test:
 
         # First, get file name
         ref_path, ref_filename = os.path.split(ref_data_path)
-        test_path, test_filename = os.path.split(test_data_path)
+        test_path, test_filename = os.path.split(source_test_file)
 
         # Just make sure that filenames are the same, because when we test them we look for same file name roots
         ref_filename_root, ref_ext = os.path.splitext(ref_filename)
         test_filename_root, test_ext = os.path.splitext(test_filename)
 
         if not (test_filename_root == ref_filename_root):
-            ref_filename = test_filename_root + "." + ref_ext
+            ref_filename = test_filename_root + ref_ext  # ext already includes the dot
             Logger.get_logger().log_msg(
                 Logger.DEBUG_FLAG_SYSTEM, f"Renaming reference file to {ref_filename} to match with test file"
             )
 
         # Save the files:
-        copyfile(ref_data_path, os.path.join(reference_data_path, ref_filename))
-        copyfile(test_data_path, os.path.join(test_data_path, test_filename))
+        copyfile(ref_data_path, os.path.join(dest_reference_dir, ref_filename))
+        copyfile(source_test_file, os.path.join(dest_test_dir, test_filename))
 
         Logger.get_logger().log_msg(
             Logger.DEBUG_FLAG_SYSTEM, f"Added unit test - TYPE: {test_type}, NAME: {test_filename_root}"
