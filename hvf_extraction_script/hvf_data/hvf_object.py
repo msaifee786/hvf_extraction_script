@@ -574,7 +574,9 @@ class Hvf_Object:
 
         field = Hvf_Object.get_best_match(list_of_strategies, field)
 
-        hvf_metadata[Hvf_Object.KEYLABEL_STRATEGY] = best_match
+        # (was `= best_match`, a leftover variable holding the FIELD SIZE, so every DICOM
+        # reference had strategy "24-2"/"30-2"/"10-2" and the strategy check always failed)
+        hvf_metadata[Hvf_Object.KEYLABEL_STRATEGY] = field
 
         # ===== TEST DURATION =====
         field = str(dicom_ds.VisualFieldTestDuration)
@@ -1285,14 +1287,24 @@ class Hvf_Object:
             hvf_metadata[Hvf_Object.KEYLABEL_NAME] = field
 
         # ===== VISUAL_ACUITY DETECTION =====
-        field, tokenized_header_middle_list = Regex_Utils.fuzzy_regex("Visual Acuity:", tokenized_header_middle_list)
+        # The fields below (visual acuity, background, stimulus, fixation target/monitor,
+        # gender, age) were added after the validated release. fuzzy_regex deletes the
+        # line it matches, so running them on the shared lists let them consume lines
+        # the validated fields need (e.g. "Fixation Monitor:" matching the
+        # "Fixation Losses:" line). They now work on their own copies, so the validated
+        # fields see the same OCR lines as the validated (May 2021) code.
+        extra_header1_list = list(tokenized_header1_list)
+        extra_header_middle_list = list(tokenized_header_middle_list)
+        extra_header4_list = list(tokenized_header4_list)
+
+        field, extra_header_middle_list = Regex_Utils.fuzzy_regex("Visual Acuity:", extra_header_middle_list)
         if field != Regex_Utils.REGEX_FAILURE:
             field = field[: field.find("Time")]  # affects V2
             field = Regex_Utils.remove_spaces(field)
         hvf_metadata[Hvf_Object.KEYLABEL_VISUAL_ACUITY] = field
 
         # ===== BACKGROUND DETECTION =====
-        field, tokenized_header_middle_list = Regex_Utils.fuzzy_regex("Background:", tokenized_header_middle_list)
+        field, extra_header_middle_list = Regex_Utils.fuzzy_regex("Background:", extra_header_middle_list)
 
         alist = [Hvf_Object.HVF_31_5_ASB]
 
@@ -1301,7 +1313,7 @@ class Hvf_Object:
         hvf_metadata[Hvf_Object.KEYLABEL_BACKGROUND] = field
 
         # ===== STIMULUS DETECTION =====
-        field, tokenized_header_middle_list = Regex_Utils.fuzzy_regex("Stimulus:", tokenized_header_middle_list)
+        field, extra_header_middle_list = Regex_Utils.fuzzy_regex("Stimulus:", extra_header_middle_list)
         alist = [Hvf_Object.HVF_3_WHITE]
 
         field = Hvf_Object.get_best_match(alist, field)
@@ -1309,7 +1321,7 @@ class Hvf_Object:
         hvf_metadata[Hvf_Object.KEYLABEL_STIMULUS] = field
 
         # ===== FIXATION_TARGET DETECTION =====
-        field, tokenized_header1_list = Regex_Utils.fuzzy_regex("Fixation Target:", tokenized_header1_list)
+        field, extra_header1_list = Regex_Utils.fuzzy_regex("Fixation Target:", extra_header1_list)
         alist = [Hvf_Object.HVF_CENTRAL]
 
         field = Hvf_Object.get_best_match(alist, field)
@@ -1317,7 +1329,7 @@ class Hvf_Object:
         hvf_metadata[Hvf_Object.KEYLABEL_FIXATION_TARGET] = field
 
         # ===== FIXATION_MONITOR DETECTION =====
-        field, tokenized_header1_list = Regex_Utils.fuzzy_regex("Fixation Monitor:", tokenized_header1_list)
+        field, extra_header1_list = Regex_Utils.fuzzy_regex("Fixation Monitor:", extra_header1_list)
         alist = [Hvf_Object.HVF_GAZE, Hvf_Object.HVF_TRACK]
 
         field = Hvf_Object.get_best_match(alist, field)
@@ -1325,13 +1337,13 @@ class Hvf_Object:
         hvf_metadata[Hvf_Object.KEYLABEL_FIXATION_MONITOR] = field
 
         # ===== GENDER DETECTION =====
-        field, tokenized_header1_list = Regex_Utils.fuzzy_regex("Gender: ", tokenized_header1_list)
+        field, extra_header1_list = Regex_Utils.fuzzy_regex("Gender: ", extra_header1_list)
         alist = [Hvf_Object.HVF_MALE, Hvf_Object.HVF_FEMALE, Regex_Utils.REGEX_FAILURE]
         field = Hvf_Object.get_best_match(alist, field)
         hvf_metadata[Hvf_Object.KEYLABEL_GENDER] = field
 
         # ===== AGE DETECTION =====
-        field, tokenized_header4_list = Regex_Utils.fuzzy_regex("Age: ", tokenized_header4_list)
+        field, extra_header4_list = Regex_Utils.fuzzy_regex("Age: ", extra_header4_list)
         hvf_metadata[Hvf_Object.KEYLABEL_AGE] = field
 
         # ===== DOB DETECTION =====
